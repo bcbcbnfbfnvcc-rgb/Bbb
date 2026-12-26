@@ -37,11 +37,14 @@ setInterval(() => {
   if (current !== last) { last = current; stuck = tries = 0; }
   const st = player.getPlayerState(), t = player.getCurrentTime();
   if (st === 1 && t !== current.at) { current.at = t; stuck = 0; save(); }
-  else if (++stuck >= 1 && stuck < 3) player.playVideo(); // 1 saniyə dayandı: davam et
-  else if (stuck >= 3 && tries < 3) { // 3 saniyə irəliləmirsə yenidən yüklə
-    stuck = 0; tries++;
-    console.log('Kəsildi, vəziyyət:', st, 'saniyə:', current.at);
-    player.loadVideoById({ videoId: current.id, startSeconds: current.at || 0 });
+  else {
+    stuck++;
+    if (st === 2) player.playVideo(); // pauza olubsa davam et
+    const limit = st === 3 || st === -1 ? 20 : 8; // yüklənirsə daha çox gözlə
+    if (stuck >= limit && tries < 2) {
+      stuck = 0; tries++;
+      player.loadVideoById({ videoId: current.id, startSeconds: current.at || 0 });
+    }
   }
 }, 1000);
 const say = t => { $('status').textContent = t; $('status').hidden = busy; };
@@ -182,6 +185,22 @@ function skip() {
 }
 
 connect();
+
+if (location.hash === '#debug') { // sınaq üçün: ünvanın sonuna #debug yaz
+  const box = document.createElement('pre'), log = [];
+  box.style.cssText = 'position:fixed;top:0;left:0;margin:0;padding:8px;background:#000c;color:#0f0;font:14px monospace;pointer-events:none';
+  document.body.append(box);
+  let prev;
+  setInterval(() => {
+    if (!player?.getPlayerState) return;
+    const st = player.getPlayerState();
+    if (st !== prev) {
+      prev = st;
+      log.push(`${new Date().toLocaleTimeString()} vəziyyət=${st} saniyə=${Math.round(player.getCurrentTime() || 0)} yüklənib=${Math.round((player.getVideoLoadedFraction() || 0) * 100)}%`);
+      box.textContent = 'v7\n' + log.slice(-8).join('\n');
+    }
+  }, 500);
+}
 </script>
 </body>
 </html>
