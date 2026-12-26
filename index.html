@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mahnı sifarişi: !sr</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#fff;color:#000;font:clamp(16px,3vw,40px) system-ui,sans-serif}
+body{display:flex;flex-direction:column;height:100dvh}
+#box{flex:1;min-height:0;position:relative}
+#box iframe{position:absolute;inset:0;width:100%;height:100%}
+#status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;background:#fff}
+#status[hidden]{display:none}
+footer{display:flex;justify-content:space-between;gap:32px;padding:1.4em 6% 1.4em 8%;border-top:.3em solid #000}
+footer div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#user{flex-shrink:0;max-width:40%}
+</style>
+</head>
+<body>
+<div id="box"><div id="player"></div><div id="status" role="status">Qoşulur…</div></div>
+<footer><div id="now">Mahnı adı</div><div id="user">Sifariş verənin adı</div></footer>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+const $ = id => document.getElementById(id);
+let player, ready = false, busy = false, run = 0, timer;
+const queue = [], cache = {};
+let current = null;
+const save = () => { try { localStorage.sr = JSON.stringify({ current, queue }); } catch {} };
+try { // yarımçıq qalan mahnını və növbəni bərpa et
+  const d = JSON.parse(localStorage.sr);
+  queue.push(...(d.current ? [d.current] : []), ...d.queue);
+} catch {}
+let stuck = 0, tries = 0, last;
+setInterval(() => {
+  if (!current || !player?.getPlayerState) return;
+  if (current !== last) { last = current; stuck = tries = 0; }
+  const st = player.getPlayerState(), t = player.getCurrentTime();
+  if (st === 1 && t !== current.at) { current.at = t; stuck = 0; save(); }
+  else if (++stuck >= 1 && stuck < 3) player.playVideo(); // 1 saniyə dayandı: davam et
+  else if (stuck >= 3 && tries < 3) { // 3 saniyə irəliləmirsə yenidən yüklə
+    stuck = 0; tries++;
+    console.log('Kəsildi, vəziyyət:', st, 'saniyə:', current.at);
+    player.loadVideoById({ videoId: current.id, startSeconds: current.at || 0 });
+  }
+}, 1000);
+const say = t => { $('status').textContent = t; $('status').hidden = busy; };
+const KEY = 'AIzaSyAeKHFlqKfcEdjbkmDNpiTyRWcy9NG2Khw';
+const WHO = '@Bot-i5g5r';
+const RETRY = 5000;
+let uploads;
+
+window.onYouTubeIframeAPIReady = () => {
+  player = new YT.Player('player', { events: {
+    onReady: () => { ready = true; next(); },
+    onStateChange: e => { if (e.data === 0) { busy = false; current = null; save(); next(); } },
+    onError: e => {
+      busy = false; current = null; save();
+      say(`Video açılmadı, xəta kodu: ${e.data}`);
+      setTimeout(next, 8000);
+    }
+  }});
+};
+
+async function api(path, params) {
+  const q = new URLSearchParams({ ...params, key: KEY });
+  const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?${q}`);
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error?.message || r.status);
+  return d;
+}
+
+const videoId = s => s.match(/(?:youtu\.be\/|v=|\/live\/|\/shorts\/)([\w-]{11})/)?.[1];
+
+// axtarış limiti xərcləmir: kanalın son videolarını yoxlayır (2 vahid)
+async function findLive(handle) {
+  if (!uploads) {
+    const c = await api('channels', { part: 'contentDetails', forHandle: handle.replace('@', '') });
+    if (!c.items?.length) throw new Error('Kanal tapılmadı');
+    uploads = c.items[0].contentDetails.relatedPlaylists.uploads;
+  }
+  const l = await api('playlistItems', { part: 'contentDetails', playlistId: uploads, maxResults: 10 });
+  const id = l.items.map(i => i.contentDetails.videoId).join(',');
+  const v = id ? await api('videos', { part: 'liveStreamingDetails', id }) : { items: [] };
+  const live = v.items.map(i => i.liveStreamingDetails)
+    .find(d => d?.actualStartTime && !d.actualEndTime && d.activeLiveChatId);
+  if (!live) throw new Error('Canlı tapılmadı');
+  return live.activeLiveChatId;
+}
+
+async function addSong(text, user) {
+  if (queue.filter(s => s.user === user).length >= 2) return;
+  let id = videoId(text) || cache[text.toLowerCase()];
+  if (!id) {
+    const s = await api('search', { part: 'id', q: text, type: 'video', videoEmbeddable: true, maxResults: 1 });
+    id = s.items[0]?.id.videoId;
+  }
+  if (!id) return say(`Tapılmadı: ${text}`);
+  cache[text.toLowerCase()] = id;
+  const v = await api('videos', { part: 'snippet', id });
+  if (!v.items.length) return;
+  queue.push({ id, user, title: v.items[0].snippet.title });
+  save();
+  next();
+}
+
+function next() {
+  if (!ready || busy || !queue.length) return;
+  const s = queue.shift();
+  busy = true;
+  current = s;
+  save();
+  player.loadVideoById({ videoId: s.id, startSeconds: s.at || 0 });
+  $('now').textContent = s.title;
+  $('user').textContent = s.user;
+  $('status').hidden = true;
+  setTimeout(() => { // 8 saniyəyə başlamasa səbəbi göstər
+    const st = player.getPlayerState();
+    if (current === s && st !== 1 && st !== 3) {
+      $('status').textContent = `Video başlamadı (vəziyyət ${st}). Ünvan: ${location.protocol}`;
+      $('status').hidden = false;
+      $('status').onclick = () => { $('status').hidden = true; player.playVideo(); };
+    }
+  }, 8000);
+}
+
+async function poll(chat, token, mine) {
+  let wait = 15000;
+  try {
+    const p = { liveChatId: chat, part: 'snippet,authorDetails', maxResults: 200 };
+    if (token) p.pageToken = token;
+    const d = await api('liveChat/messages', p);
+    if (mine !== run) return;
+    if (token) for (const m of d.items) {
+      const t = (m.snippet.displayMessage || '').trim();
+      const a = m.authorDetails;
+      if (/^!sr\s+\S/i.test(t)) await addSong(t.slice(3).trim(), a.displayName).catch(e => say(e.message));
+      else if (/^!skip$/i.test(t) && (a.isChatOwner || a.isChatModerator)) skip();
+    }
+    if (d.offlineAt) return reconnect('Canlı bitdi');
+    token = d.nextPageToken;
+    wait = Math.max(d.pollingIntervalMillis, 8000);
+  } catch (e) {
+    if (/ended|not be found|no longer/i.test(e.message)) return reconnect('Canlı bitdi');
+    say(`Xəta: ${e.message}`);
+  }
+  if (mine === run) timer = setTimeout(poll, wait, chat, token, mine);
+}
+
+async function connect() {
+  const mine = ++run;
+  clearTimeout(timer);
+  say('Canlı axtarılır…');
+  try {
+    const chat = await findLive(WHO);
+    say('Qoşuldu. Çatda: !sr mahnının adı');
+    poll(chat, '', mine);
+  } catch (e) { reconnect(e.message); }
+}
+
+function reconnect(why) {
+  say(`${why}. 5 saniyədən sonra yenidən yoxlanacaq.`);
+  clearTimeout(timer);
+  timer = setTimeout(connect, RETRY);
+}
+
+function skip() {
+  if (ready) player.stopVideo();
+  busy = false;
+  current = null;
+  save();
+  $('now').textContent = 'Mahnı adı';
+  $('user').textContent = 'Sifariş verənin adı';
+  $('status').hidden = false;
+  next();
+}
+
+connect();
+</script>
+</body>
+</html>
