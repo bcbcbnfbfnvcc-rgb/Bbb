@@ -2,6 +2,7 @@
 <html lang="az">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mahnı sifarişi: !sr</title>
 <style>
@@ -50,10 +51,16 @@ const RETRY = 5000;
 let uploads;
 
 window.onYouTubeIframeAPIReady = () => {
-  player = new YT.Player('player', { events: {
+  player = new YT.Player('player', { playerVars: { origin: location.origin, playsinline: 1 }, events: {
     onReady: () => { ready = true; next(); },
     onStateChange: e => { if (e.data === 0) { busy = false; current = null; save(); next(); } },
     onError: e => {
+      if (e.data === 5 && current && (current.retry = (current.retry || 0) + 1) <= 2) {
+        const c = current;
+        return setTimeout(() => { // eyni yerdən yenidən cəhd
+          if (current === c) player.loadVideoById({ videoId: c.id, startSeconds: c.at || 0 });
+        }, 2000);
+      }
       busy = false; current = null; save();
       say(`Video açılmadı, xəta kodu: ${e.data}`);
       setTimeout(next, 8000);
